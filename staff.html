@@ -120,6 +120,12 @@ tbody tr.click:hover{background:#fafaf5}
 .kpi .h{font-size:12px;color:var(--muted)}
 .kpi.main{background:var(--forest);border-color:var(--forest);color:var(--cream)}
 .kpi.main .l,.kpi.main .h{color:rgba(241,234,214,.72)}
+.kpi.net{background:#eef3e6;border-color:#cfdcb9}
+.kpi.net.neg{background:var(--bad-bg);border-color:#ebc2bb}
+.kpi.net.neg .v{color:var(--bad)}
+.kpi .h a{color:inherit}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--muted);font-weight:400}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
 .split{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .bars .row{display:grid;grid-template-columns:minmax(90px,1.2fr) 2fr auto;gap:10px;align-items:center;padding:5px 0;font-size:14px}
 .bars .track{height:8px;background:#efeee6;border-radius:4px;overflow:hidden}
@@ -536,6 +542,7 @@ const NAV = [
   { id: "visits", label: "Visits", roles: ALL },
   { id: "clients", label: "Clients", roles: ALL },
   { id: "bookings", label: "Bookings", roles: ALL, badge: () => S.pendingCount },
+  { id: "expenses", label: "Expenses", roles: ["admin", "frontdesk"] },
   { id: "services", label: "Services & prices", roles: ["admin", "frontdesk"] },
   { id: "staff", label: "Staff", roles: ["admin"] },
   { id: "settings", label: "Website info", roles: ["admin"] }
@@ -574,6 +581,7 @@ async function route() {
     else if (page === "clients") await pageClients(params);
     else if (page === "client") await pageClient(parts[1]);
     else if (page === "bookings") await pageBookings(params);
+    else if (page === "expenses") await pageExpenses(params);
     else if (page === "services") await pageServices();
     else if (page === "staff") await pageStaff();
     else if (page === "settings") await pageSettings();
@@ -617,28 +625,32 @@ function aggregate(rows, pays) {
   });
   return A;
 }
-function barList(obj, fmt, labelFn) {
+function barList(obj, fmt, labelFn, color) {
   const entries = Object.entries(obj).sort((a, b) => (b[1].amt ?? b[1]) - (a[1].amt ?? a[1]));
   if (!entries.length) return `<p class="muted small" style="margin:0">Nothing recorded yet.</p>`;
   const max = Math.max(...entries.map(e => e[1].amt ?? e[1])) || 1;
   return `<div class="bars">` + entries.map(([k, v]) => {
     const amt = v.amt ?? v;
-    return `<div class="row"><span>${esc(labelFn ? labelFn(k) : k)}${v.n ? ` <span class="muted small">× ${v.n}</span>` : ""}</span><div class="track"><div class="fill" style="width:${Math.max(2, amt / max * 100)}%"></div></div><span class="num">${fmt(amt)}</span></div>`;
+    return `<div class="row"><span>${esc(labelFn ? labelFn(k) : k)}${v.n ? ` <span class="muted small">× ${v.n}</span>` : ""}</span><div class="track"><div class="fill" style="width:${Math.max(2, amt / max * 100)}%${color ? ";background:" + color : ""}"></div></div><span class="num">${fmt(amt)}</span></div>`;
   }).join("") + `</div>`;
 }
-function dayChart(pays, from, to) {
+function dayChart(pays, from, to, exps) {
   let start = dayDiff(from, to) < 13 ? addDays(to, -13) : from;
   if (dayDiff(start, to) > 61) start = addDays(to, -61);
   const days = []; for (let d = start; d <= to; d = addDays(d, 1)) days.push(d);
   const byDay = {}; pays.forEach(p => byDay[p.pay_date] = (byDay[p.pay_date] || 0) + +p.amount);
-  const max = Math.max(1, ...days.map(d => byDay[d] || 0));
+  const exDay = {}; (exps || []).forEach(e => exDay[e.expense_date] = (exDay[e.expense_date] || 0) + +e.amount);
+  // scale to the selected period so an earlier big expense (e.g. rent) doesn't flatten it; earlier bars are capped
+  const max = Math.max(1, ...days.filter(d => d >= from).map(d => Math.max(byDay[d] || 0, exDay[d] || 0)));
   const W = 720, H = 180, pad = 22, bw = (W - 8) / days.length;
   const bars = days.map((d, i) => {
-    const v = byDay[d] || 0, h = v / max * (H - pad - 18);
+    const v = byDay[d] || 0, h = Math.min(v / max, 1.04) * (H - pad - 18);
     const inRange = d >= from;
     const x = 4 + i * bw, y = H - pad - h;
     const lbl = days.length <= 16 || i % Math.ceil(days.length / 12) === 0 ? `<text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle" font-size="10" fill="#617064">${d.slice(8)}</text>` : "";
-    return `<g><title>${fmtDay(d)}: ${peso(v)}</title><rect x="${x + bw * .15}" y="${y}" width="${bw * .7}" height="${Math.max(h, v ? 2 : 0)}" rx="3" fill="${inRange ? "#1e4a2e" : "#c6cfae"}"/>${lbl}</g>`;
+    const ev = exDay[d] || 0, eh = Math.min(ev / max, 1.04) * (H - pad - 18);
+    const bwI = exps ? bw * .35 : bw * .7;
+    return `<g><title>${fmtDay(d)}: collected ${peso(v)}${exps ? ` · expenses ${peso(ev)}` : ""}</title><rect x="${x + bw * .15}" y="${y}" width="${bwI}" height="${Math.max(h, v ? 2 : 0)}" rx="2" fill="${inRange ? "#1e4a2e" : "#c6cfae"}"/>${exps ? `<rect x="${x + bw * .15 + bwI + 1}" y="${H - pad - Math.max(eh, ev ? 2 : 0)}" width="${bwI}" height="${Math.max(eh, ev ? 2 : 0)}" rx="2" fill="${inRange ? "#b8863a" : "#e6d3ad"}"/>` : ""}${lbl}</g>`;
   }).join("");
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Collected per day"><line x1="0" x2="${W}" y1="${H - pad}" y2="${H - pad}" stroke="#e2e0d2"/>${bars}</svg>`;
 }
@@ -653,10 +665,22 @@ async function pageDashboard(params) {
   const { data: payData, error: pErr } = await sb.from("visit_payments").select("amount,method,pay_date,visits!inner(voided)")
     .eq("visits.voided", false).gte("pay_date", chartFrom).lte("pay_date", R.to);
   if (pErr) throw pErr;
+  const { data: expData, error: xErr } = await sb.from("expenses").select("expense_date,category,amount,method,from_drawer,receipt_path,description")
+    .eq("voided", false).gte("expense_date", chartFrom).lte("expense_date", R.to);
+  if (xErr) throw xErr;
+  const allExp = expData || [];
   await refreshPending();
   const rows = data.filter(v => v.visit_date >= R.from);
   const pays = payData.filter(p => p.pay_date >= R.from);
+  const exps = allExp.filter(e => e.expense_date >= R.from);
   const A = aggregate(rows, pays);
+  A.exps = exps;
+  A.expenses = exps.reduce((s, e) => s + +e.amount, 0);
+  A.expCat = {}; exps.forEach(e => { A.expCat[e.category] = A.expCat[e.category] || { amt: 0, n: 0 }; A.expCat[e.category].amt += +e.amount; A.expCat[e.category].n++; });
+  A.cashIn = pays.filter(p => p.method === "cash").reduce((s, p) => s + +p.amount, 0);
+  A.cashOut = exps.filter(e => e.from_drawer).reduce((s, e) => s + +e.amount, 0);
+  A.noReceipt = exps.filter(e => !e.receipt_path).length;
+  A.net = A.collected - A.expenses;
   const presets = [["today", "Today"], ["yesterday", "Yesterday"], ["week", "This week"], ["month", "This month"], ["lastmonth", "Last month"]];
   const period = R.from === R.to ? fmtDay(R.from) : `${fmtDate(R.from)} – ${fmtDate(R.to)}`;
   $("#view").innerHTML = head("Sales", period,
@@ -665,17 +689,24 @@ async function pageDashboard(params) {
       <span class="muted small">or</span><input type="date" id="cf" value="${R.from}"> <span class="muted">to</span> <input type="date" id="ct" value="${R.to}"><button class="btn sm" id="cApply">Show</button></div>` +
     (S.pendingCount ? `<div class="alert info"><b>${S.pendingCount} booking request${S.pendingCount > 1 ? "s" : ""}</b> waiting for confirmation. <a href="#/bookings">Review bookings</a></div>` : "") +
     `<div class="kpis">
-      <div class="kpi main"><div class="l">Collected</div><div class="v">${peso(A.collected)}</div><div class="h">Payments received in this period, incl. balances from earlier visits</div></div>
+      <div class="kpi main"><div class="l">Collected</div><div class="v">${peso(A.collected)}</div><div class="h">Payments received, incl. balances from earlier visits</div></div>
+      <div class="kpi"><div class="l">Expenses</div><div class="v">${peso(A.expenses)}</div><div class="h"><a href="#/expenses?m=${R.to.slice(0, 7)}">${A.noReceipt ? `${A.noReceipt} without receipt` : "View expenses"}</a></div></div>
+      ${isAdmin() ? `<div class="kpi net${A.net < 0 ? " neg" : ""}"><div class="l">Net income</div><div class="v">${A.net < 0 ? "– " : ""}${peso(Math.abs(A.net))}</div><div class="h">Collected minus expenses</div></div>` : ""}
+      <div class="kpi"><div class="l">Expected cash in drawer</div><div class="v">${peso(A.cashIn - A.cashOut)}</div><div class="h">Cash in ${peso(A.cashIn)} − paid from kaha ${peso(A.cashOut)}</div></div>
+    </div>
+    <div class="kpis">
       <div class="kpi"><div class="l">Visits</div><div class="v">${A.count}</div><div class="h">${A.clients.size} client${A.clients.size === 1 ? "" : "s"}</div></div>
       <div class="kpi"><div class="l">Average per visit</div><div class="v">${peso0(A.count ? A.billed / A.count : 0)}</div><div class="h">Billed ${peso(A.billed)}</div></div>
-      <div class="kpi"><div class="l">Unpaid balance</div><div class="v" style="color:${A.unpaid > 0 ? "var(--bad)" : "inherit"}">${peso(A.unpaid)}</div><div class="h">Discounts given ${peso(A.discount)}</div></div>
+      <div class="kpi"><div class="l">Unpaid balance</div><div class="v" style="color:${A.unpaid > 0 ? "var(--bad)" : "inherit"}">${peso(A.unpaid)}</div><div class="h">Owed by clients</div></div>
+      <div class="kpi"><div class="l">Discounts given</div><div class="v">${peso(A.discount)}</div><div class="h">Senior, PWD and promos</div></div>
     </div>
-    <div class="card chart"><h2>Collected per day <small>${dayDiff(R.from, R.to) < 13 ? "last 14 days, selected period in dark green" : ""}</small></h2>${dayChart(payData, R.from, R.to)}</div>
+    <div class="card chart"><h2>Collected vs expenses per day <span class="legend"><span><i style="background:#1e4a2e"></i>Collected</span><span><i style="background:#b8863a"></i>Expenses</span>${dayDiff(R.from, R.to) < 13 ? "<span>faded = before the selected period</span>" : ""}</span></h2>${dayChart(payData, R.from, R.to, allExp)}</div>
     <div class="split">
       <div class="card"><h2>By payment method</h2>${barList(A.method, peso, k => PAY_LABEL[k] || k)}</div>
       <div class="card"><h2>By category <small>before discounts</small></h2>${barList(A.cat, peso)}</div>
       <div class="card"><h2>By therapist / staff <small>services handled</small></h2>${barList(A.staff, peso, k => k === "none" ? "Not assigned" : staffName(k))}</div>
       <div class="card"><h2>Top services</h2>${barList(Object.fromEntries(Object.entries(A.svc).sort((a, b) => b[1].amt - a[1].amt).slice(0, 8)), peso)}</div>
+      <div class="card"><h2>Expenses by category <small><a href="#/expenses?m=${R.to.slice(0, 7)}">all expenses</a></small></h2>${barList(A.expCat, peso, null, "#b8863a")}</div>
     </div>
     <div class="card"><h2>Visits in this period <small>${rows.length > 50 ? "showing latest 50" : ""}</small></h2>${visitTable(rows.slice(0, 50), true)}</div>`;
 
@@ -687,13 +718,22 @@ async function pageDashboard(params) {
 function printSales(R, rows, A, period) {
   const list = (obj, lf) => Object.entries(obj).sort((a, b) => (b[1].amt ?? b[1]) - (a[1].amt ?? a[1]))
     .map(([k, v]) => `<tr><td>${esc(lf ? lf(k) : k)}</td><td class="num">${v.n ? v.n : ""}</td><td class="num">${peso(v.amt ?? v)}</td></tr>`).join("");
-  printHTML(printHeader("Sales report", esc(period) + `<br>Printed ${esc(fmtStamp(new Date()))}`) +
-    `<table><tr><td>Collected</td><td class="num"><b>${peso(A.collected)}</b></td></tr><tr><td>Billed</td><td class="num">${peso(A.billed)}</td></tr>
+  printHTML(printHeader("Sales & expenses report", esc(period) + `<br>Printed ${esc(fmtStamp(new Date()))}`) +
+    `<table><tr><td>Collected</td><td class="num"><b>${peso(A.collected)}</b></td></tr>
+     <tr><td>Less expenses</td><td class="num">– ${peso(A.expenses)}</td></tr>
+     ${isAdmin() ? `<tr><td><b>Net income</b></td><td class="num"><b>${A.net < 0 ? "– " : ""}${peso(Math.abs(A.net))}</b></td></tr>` : ""}
+     <tr><td>Billed</td><td class="num">${peso(A.billed)}</td></tr>
      <tr><td>Discounts</td><td class="num">${peso(A.discount)}</td></tr><tr><td>Unpaid balance</td><td class="num">${peso(A.unpaid)}</td></tr>
      <tr><td>Visits / clients</td><td class="num">${A.count} / ${A.clients.size}</td></tr></table>
+     <h3>Cash count</h3><table><tr><td>Cash received</td><td class="num">${peso(A.cashIn)}</td></tr>
+     <tr><td>Less cash paid out from the drawer</td><td class="num">– ${peso(A.cashOut)}</td></tr>
+     <tr><td><b>Expected cash in drawer</b></td><td class="num"><b>${peso(A.cashIn - A.cashOut)}</b></td></tr>
+     <tr><td>Actual cash counted</td><td class="num">____________</td></tr><tr><td>Over / (short)</td><td class="num">____________</td></tr></table>
      <h3>By payment method</h3><table>${list(A.method, k => PAY_LABEL[k] || k)}</table>
      <h3>By staff</h3><table>${list(A.staff, k => k === "none" ? "Not assigned" : staffName(k))}</table>
      <h3>By service</h3><table>${list(A.svc)}</table>
+     <h3>Expenses</h3>${A.exps.length ? `<table><tr><th>Date</th><th>Category</th><th>Description</th><th>Paid via</th><th>Proof</th><th class="num">Amount</th></tr>
+     ${A.exps.slice().sort((a, b) => a.expense_date < b.expense_date ? -1 : 1).map(e => `<tr><td>${fmtDate(e.expense_date)}</td><td>${esc(e.category)}</td><td>${esc(e.description)}</td><td>${esc(PAY_LABEL[e.method])}${e.from_drawer ? " (kaha)" : ""}</td><td>${e.receipt_path ? "Receipt" : "None"}</td><td class="num">${peso(e.amount)}</td></tr>`).join("")}</table>` : "<p>No expenses recorded.</p>"}
      <h3>Visits</h3><table><tr><th>Date</th><th>Visit</th><th>Client</th><th>Services</th><th>Method</th><th class="num">Total</th><th class="num">Paid</th></tr>
      ${rows.map(v => `<tr><td>${fmtDate(v.visit_date)} ${fmtTime(v.time_in)}</td><td>${esc(v.visit_no)}</td><td>${esc(fullName(v.client))}</td><td>${esc((v.items || []).map(i => i.service_name).join(", "))}</td><td>${esc(PAY_LABEL[v.payment_method] || "")}</td><td class="num">${peso(v.total)}</td><td class="num">${peso(v.amount_paid)}</td></tr>`).join("")}</table>
      <p style="margin-top:30px">Prepared by: ____________________ &nbsp;&nbsp;&nbsp; Checked by: ____________________</p>`);
@@ -1578,12 +1618,232 @@ function staffModal(s) {
 }
 
 /* ============================================================
+   EXPENSES
+   ============================================================ */
+const RECEIPT_BUCKET = "expense-receipts";
+const DEFAULT_EXP_CATS = ["Supplies (oils, linens, towels)", "IV & medical supplies", "Nail & beauty supplies", "Rent", "Electricity & water", "Internet & phone", "Salaries & commissions", "Equipment & repairs", "Cleaning & laundry", "Marketing & printing", "Transportation & delivery", "Food & pantry", "Permits, fees & taxes", "Other"];
+async function expenseCats() {
+  if (S.expCats) return S.expCats;
+  const { data } = await sb.from("settings").select("value").eq("key", "expense_categories").maybeSingle();
+  S.expCats = (data && Array.isArray(data.value) && data.value.length) ? data.value : DEFAULT_EXP_CATS;
+  return S.expCats;
+}
+function monthRange(ym) {
+  const [y, m] = ym.split("-").map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return { from: `${ym}-01`, to: `${ym}-${String(last).padStart(2, "0")}` };
+}
+function receiptPill(e) {
+  return e.receipt_path ? `<span class="pill ok">Receipt</span>` : `<span class="pill warn" title="${esc(e.no_receipt_reason || "")}">No receipt</span>`;
+}
+async function pageExpenses(params) {
+  const ym = /^\d{4}-\d{2}$/.test(params.get("m") || "") ? params.get("m") : today().slice(0, 7);
+  const { from, to } = monthRange(ym);
+  const showVoid = params.get("v") === "1";
+  let q = sb.from("expenses").select("*").gte("expense_date", from).lte("expense_date", to)
+    .order("expense_date", { ascending: false }).order("created_at", { ascending: false });
+  if (!showVoid) q = q.eq("voided", false);
+  const { data, error } = await q;
+  if (error) throw error;
+  await expenseCats();
+  const live = data.filter(e => !e.voided);
+  const total = live.reduce((s, e) => s + +e.amount, 0);
+  const drawer = live.filter(e => e.from_drawer).reduce((s, e) => s + +e.amount, 0);
+  const noRc = live.filter(e => !e.receipt_path);
+  const byCat = {}; live.forEach(e => { byCat[e.category] = byCat[e.category] || { amt: 0, n: 0 }; byCat[e.category].amt += +e.amount; byCat[e.category].n++; });
+  const monthLabel = new Date(from + "T00:00:00Z").toLocaleDateString("en-PH", { timeZone: "UTC", month: "long", year: "numeric" });
+  const prevM = addDays(from, -1).slice(0, 7), nextM = addDays(to, 1).slice(0, 7);
+  $("#view").innerHTML = head("Expenses", `${monthLabel} · ${live.length} entr${live.length === 1 ? "y" : "ies"}`,
+      `<button class="btn" id="expCsv">Download CSV</button><button class="btn pri" id="addExp">Add expense</button>`) +
+    `<div class="toolbar"><div class="seg"><a href="#/expenses?m=${prevM}" aria-label="Previous month">‹</a><a href="#/expenses" class="${ym === today().slice(0, 7) ? "on" : ""}">This month</a><a href="#/expenses?m=${nextM}" aria-label="Next month">›</a></div>
+      <input type="month" id="expM" value="${ym}" style="width:auto"><input class="search" id="expQ" placeholder="Filter by description, payee or category">
+      <label class="chk" style="margin:0"><input type="checkbox" id="expV"${showVoid ? " checked" : ""}>Show voided</label></div>
+    <div class="kpis">
+      <div class="kpi main"><div class="l">Total expenses</div><div class="v">${peso(total)}</div><div class="h">${monthLabel}</div></div>
+      <div class="kpi"><div class="l">Paid from cash drawer</div><div class="v">${peso(drawer)}</div><div class="h">Taken from the kaha</div></div>
+      <div class="kpi"><div class="l">Other funds</div><div class="v">${peso(total - drawer)}</div><div class="h">GCash, bank, owner’s own money</div></div>
+      <div class="kpi"><div class="l">Without receipt</div><div class="v" style="color:${noRc.length ? "var(--warn)" : "inherit"}">${noRc.length}</div><div class="h">${peso(noRc.reduce((s, e) => s + +e.amount, 0))}</div></div>
+    </div>
+    <div class="card"><h2>By category</h2>${barList(byCat, peso, null, "#b8863a")}</div>
+    <div class="card" id="expList">${expenseTable(data)}</div>`;
+  const go = () => location.hash = `#/expenses?m=${$("#expM").value || ym}${$("#expV").checked ? "&v=1" : ""}`;
+  $("#expM").onchange = go; $("#expV").onchange = go;
+  $("#expQ").oninput = e => {
+    const t = e.target.value.toLowerCase();
+    $("#expList").innerHTML = expenseTable(data.filter(x => `${x.description} ${x.payee || ""} ${x.category}`.toLowerCase().includes(t)));
+    bindExpRows(data);
+  };
+  $("#addExp").onclick = () => expenseModal(null);
+  $("#expCsv").onclick = () => expensesCSV(live, `movewell-expenses-${ym}.csv`);
+  bindExpRows(data);
+}
+function expenseTable(rows) {
+  if (!rows.length) return `<div class="empty">No expenses recorded for this period.</div>`;
+  return `<div class="tbl-wrap"><table><thead><tr><th>Date</th><th>Category</th><th>Description</th><th>Paid via</th><th class="num">Amount</th><th>Proof</th><th>Recorded by</th></tr></thead><tbody>` +
+    rows.map(e => `<tr class="click${e.voided ? " void" : ""}" data-exp="${e.id}"><td class="nw">${fmtDate(e.expense_date, { year: undefined })}</td><td class="small">${esc(e.category)}</td>
+      <td><b>${esc(e.description)}</b>${e.payee ? `<br><span class="small muted">${esc(e.payee)}</span>` : ""}</td>
+      <td class="small">${esc(PAY_LABEL[e.method])}${e.from_drawer ? `<br><span class="muted">from kaha</span>` : ""}</td>
+      <td class="num">${peso(e.amount)}</td><td>${e.voided ? `<span class="pill">Voided</span>` : receiptPill(e)}</td>
+      <td class="small">${esc(e.created_by ? staffName(e.created_by) : "—")}</td></tr>`).join("") + `</tbody></table></div>`;
+}
+function bindExpRows(data) { $$("[data-exp]").forEach(tr => tr.onclick = () => expenseDetail(data.find(x => x.id === tr.dataset.exp))); }
+function expensesCSV(rows, filename) {
+  const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const lines = [["Date", "Category", "Description", "Payee", "Amount", "Paid via", "From cash drawer", "Reference no", "Receipt", "No-receipt reason", "Recorded by", "Notes"].map(q).join(",")];
+  rows.forEach(e => lines.push([e.expense_date, e.category, e.description, e.payee, e.amount, PAY_LABEL[e.method], e.from_drawer ? "Yes" : "No", e.reference_no,
+    e.receipt_path ? "Yes" : "No", e.no_receipt_reason, e.created_by ? staffName(e.created_by) : "", e.notes].map(q).join(",")));
+  const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+async function receiptUrl(path) {
+  const { data, error } = await sb.storage.from(RECEIPT_BUCKET).createSignedUrl(path, 600);
+  if (error) throw error;
+  return data.signedUrl;
+}
+function canEditExpense(e) {
+  if (e.voided) return false;
+  if (isAdmin()) return true;
+  return e.created_by === S.me.id && new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date(e.created_at)) === today();
+}
+async function expenseDetail(e) {
+  const isPdf = /\.pdf$/i.test(e.receipt_path || "");
+  const m = openModal(`<h3>${esc(e.description)}</h3>
+    ${e.voided ? `<div class="alert warn"><b>Voided</b> ${esc(fmtStamp(e.voided_at))}${e.voided_by ? " by " + esc(staffName(e.voided_by)) : ""}. Reason: ${esc(e.void_reason)}</div>` : ""}
+    <dl class="dl"><dt>Amount</dt><dd><b style="font-size:18px">${peso(e.amount)}</b></dd>
+      <dt>Date</dt><dd>${fmtDate(e.expense_date)}</dd><dt>Category</dt><dd>${esc(e.category)}</dd>
+      <dt>Paid to</dt><dd>${esc(e.payee || "—")}</dd>
+      <dt>Paid via</dt><dd>${esc(PAY_LABEL[e.method])}${e.from_drawer ? " · taken from the cash drawer" : ""}${e.reference_no ? ` · ref ${esc(e.reference_no)}` : ""}</dd>
+      <dt>Notes</dt><dd style="white-space:pre-wrap">${esc(e.notes || "—")}</dd>
+      <dt>Recorded</dt><dd>${esc(e.created_by ? staffName(e.created_by) : "—")}, ${esc(fmtStamp(e.created_at))}</dd></dl>
+    <fieldset style="margin-top:14px"><legend>Proof</legend><div id="rcBox">${e.receipt_path ? `<p class="muted small">Loading receipt…</p>` : `<span class="pill warn">No receipt</span> ${esc(e.no_receipt_reason || "")}`}</div></fieldset>
+    <div class="foot">${!e.voided && isAdmin() ? `<button class="btn danger" id="voidExp" style="margin-right:auto">Void</button>` : ""}
+      <button class="btn" data-x>Close</button>${canEditExpense(e) ? `<button class="btn pri" id="editExp">Edit</button>` : ""}</div>`, true);
+  $("[data-x]", m).onclick = closeModal;
+  if ($("#editExp")) $("#editExp").onclick = () => expenseModal(e);
+  if ($("#voidExp")) $("#voidExp").onclick = () => {
+    const m2 = openModal(`<h3>Void this expense?</h3><p>${esc(e.description)} · ${peso(e.amount)}</p><p class="small muted">It stays on record but is removed from the totals. Use this for duplicates or mistakes.</p>
+      <div class="f"><label for="xvr">Reason</label><input id="xvr" placeholder="e.g. Duplicate entry"></div>
+      <div class="foot"><button class="btn" data-x>Go back</button><button class="btn danger" data-ok>Void expense</button></div>`);
+    $("[data-x]", m2).onclick = closeModal;
+    $("[data-ok]", m2).onclick = async () => {
+      const r = $("#xvr").value.trim(); if (!r) { $("#xvr").focus(); return; }
+      const { error } = await sb.from("expenses").update({ voided: true, void_reason: r }).eq("id", e.id);
+      if (error) return fail(error);
+      closeModal(); toast("Expense voided"); route();
+    };
+  };
+  if (e.receipt_path) {
+    try {
+      const url = await receiptUrl(e.receipt_path);
+      const box = $("#rcBox"); if (!box) return;
+      box.innerHTML = isPdf ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener">Open receipt (PDF)</a>`
+        : `<a href="${esc(url)}" target="_blank" rel="noopener" title="Open full size"><img src="${esc(url)}" alt="Receipt" style="max-width:100%;max-height:60vh;border-radius:8px;border:1px solid var(--line);display:block"></a>`;
+    } catch (err) { const box = $("#rcBox"); if (box) box.innerHTML = `<p class="small" style="color:var(--bad)">The receipt couldn’t be loaded: ${esc(err.message || err)}</p>`; }
+  }
+}
+// Phone photos are 3–6 MB; shrink to ~1600 px JPEG before upload to save storage.
+function shrinkImage(file) {
+  return new Promise(resolve => {
+    if (!/^image\/(jpeg|png|webp)$/i.test(file.type) || file.size < 400 * 1024) return resolve(file);
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+      const c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      c.toBlob(b => resolve(b && b.size < file.size ? new File([b], "receipt.jpg", { type: "image/jpeg" }) : file), "image/jpeg", 0.82);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(file); };
+    img.src = url;
+  });
+}
+async function uploadReceipt(file) {
+  const f = await shrinkImage(file);
+  const type = f.type || "image/jpeg";
+  if (!/^(image\/(jpeg|png|webp)|application\/pdf)$/.test(type)) throw new Error("Use a JPG, PNG or PDF for the receipt. iPhone users: set Camera → Formats → Most Compatible.");
+  const ext = type === "application/pdf" ? "pdf" : type === "image/png" ? "png" : type === "image/webp" ? "webp" : "jpg";
+  const id = (crypto.randomUUID ? crypto.randomUUID() : Date.now() + "-" + Math.random().toString(36).slice(2));
+  const path = `${today().slice(0, 7)}/${id}.${ext}`;
+  const { error } = await sb.storage.from(RECEIPT_BUCKET).upload(path, f, { contentType: type, upsert: false });
+  if (error) throw new Error("Receipt upload failed: " + (error.message || error));
+  return path;
+}
+async function expenseModal(e) {
+  const isNew = !e; e = e || { expense_date: today(), method: "cash", from_drawer: true };
+  const cats = await expenseCats();
+  const catOpts = cats.concat(e.category && !cats.includes(e.category) ? [e.category] : []);
+  const m = openModal(`<h3>${isNew ? "Add expense" : "Edit expense"}</h3><form id="expForm" novalidate>
+    <div class="g2"><div class="f"><label>Date *</label><input type="date" name="expense_date" value="${e.expense_date}" max="${today()}" required></div>
+    <div class="f"><label>Category *</label><select name="category" required><option value="">Choose…</option>${catOpts.map(c => `<option${c === e.category ? " selected" : ""}>${esc(c)}</option>`).join("")}</select></div></div>
+    <div class="f"><label>What was it for? *</label><input name="description" value="${esc(e.description)}" placeholder="e.g. Massage oil 1 L ×3, Meralco bill for October" maxlength="300"></div>
+    <div class="g2"><div class="f"><label>Paid to <span class="muted">(store or person)</span></label><input name="payee" value="${esc(e.payee)}" maxlength="120"></div>
+    <div class="f"><label>Amount (₱) *</label><input type="number" name="amount" min="0" step="0.01" value="${e.amount ?? ""}" inputmode="decimal"></div></div>
+    <div class="g2"><div class="f"><label>Paid via</label><select name="method" id="xMethod">${PAY_METHODS.map(k => `<option value="${k}"${e.method === k ? " selected" : ""}>${PAY_LABEL[k]}</option>`).join("")}</select></div>
+    <div class="f" id="xRefW"><label>Reference no.</label><input name="reference_no" value="${esc(e.reference_no)}"></div></div>
+    <label class="chk" id="xDrawerW" style="margin-bottom:12px"><input type="checkbox" name="from_drawer" id="xDrawer"${e.from_drawer ? " checked" : ""}>Cash was taken from the cash drawer (kaha). Uncheck if the owner paid with their own money.</label>
+    <fieldset><legend>Proof</legend>
+      ${e.receipt_path ? `<p class="small" style="margin:0 0 8px"><span class="pill ok">Receipt attached</span> Add a new photo only to replace it.</p>` : `<p class="small muted" style="margin:0 0 8px">Take a clear photo of the receipt, invoice or GCash screenshot.</p>`}
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+        <label class="btn sm" style="margin:0"><input type="file" id="xCam" accept="image/*" capture="environment" hidden>Take photo</label>
+        <label class="btn sm" style="margin:0"><input type="file" id="xFile" accept="image/jpeg,image/png,image/webp,application/pdf" hidden>Choose file</label>
+        <span class="small muted" id="xFileName"></span></div>
+      <div id="xPrev" style="margin-top:8px"></div>
+      <div id="xNoRcW" style="margin-top:10px"${e.receipt_path ? " hidden" : ""}>
+        <label class="chk"><input type="checkbox" id="xNoRc"${!isNew && !e.receipt_path ? " checked" : ""}>No receipt available</label>
+        <div class="f" id="xReasonW" style="margin:8px 0 0"${!isNew && !e.receipt_path ? "" : " hidden"}><input name="no_receipt_reason" value="${esc(e.no_receipt_reason)}" placeholder="Why? e.g. tricycle fare, sari-sari store, lost receipt"></div>
+      </div></fieldset>
+    <div class="f"><label>Notes</label><input name="notes" value="${esc(e.notes)}"></div>
+    <div class="foot"><button type="button" class="btn" data-x>Cancel</button><button class="btn pri" id="xSave">${isNew ? "Save expense" : "Save changes"}</button></div></form>`, true);
+  $("[data-x]", m).onclick = closeModal;
+  let file = null;
+  const syncMethod = () => {
+    const cash = $("#xMethod").value === "cash";
+    $("#xRefW").hidden = cash; $("#xDrawerW").hidden = !cash;
+    if (!cash) $("#xDrawer").checked = false;
+  };
+  $("#xMethod").onchange = syncMethod; syncMethod();
+  const pick = ev => {
+    file = ev.target.files[0] || null; if (!file) return;
+    if (file.size > 15 * 1024 * 1024) { toast("That file is too large (max 15 MB).", true); file = null; return; }
+    $("#xFileName").textContent = file.name;
+    $("#xNoRcW").hidden = true; $("#xNoRc").checked = false; $("#xReasonW").hidden = true;
+    $("#xPrev").innerHTML = /^image\//.test(file.type) ? `<img src="${URL.createObjectURL(file)}" alt="Receipt preview" style="max-height:180px;max-width:100%;border-radius:8px;border:1px solid var(--line)">` : `<span class="pill">PDF</span>`;
+  };
+  $("#xCam").onchange = pick; $("#xFile").onchange = pick;
+  $("#xNoRc").onchange = ev => { $("#xReasonW").hidden = !ev.target.checked; if (ev.target.checked) $("[name=no_receipt_reason]").focus(); };
+  $("#expForm").onsubmit = async ev => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target); const g = n => (fd.get(n) || "").toString().trim();
+    const amount = num(g("amount"));
+    if (!g("category")) return toast("Choose a category.", true);
+    if (g("description").length < 2) return toast("Say what the expense was for.", true);
+    if (!amount || amount <= 0) return toast("Enter the amount.", true);
+    if (g("expense_date") > today()) return toast("The date can’t be in the future.", true);
+    const hasProof = !!(file || e.receipt_path);
+    const reason = $("#xNoRc").checked ? g("no_receipt_reason") : "";
+    if (!hasProof && !reason) return toast("Attach a photo of the receipt, or tick “No receipt available” and say why.", true);
+    const btn = $("#xSave"); btn.disabled = true; btn.textContent = file ? "Uploading receipt…" : "Saving…";
+    try {
+      const row = { expense_date: g("expense_date"), category: g("category"), description: g("description"), payee: g("payee") || null, amount,
+        method: g("method"), from_drawer: g("method") === "cash" && !!fd.get("from_drawer"), reference_no: g("method") === "cash" ? null : (g("reference_no") || null),
+        no_receipt_reason: hasProof ? null : reason, notes: g("notes") || null };
+      if (file) row.receipt_path = await uploadReceipt(file);
+      const { error } = isNew ? await sb.from("expenses").insert(row) : await sb.from("expenses").update(row).eq("id", e.id);
+      if (error) throw error;
+      closeModal(); toast(isNew ? "Expense saved" : "Expense updated"); route();
+    } catch (err) { btn.disabled = false; btn.textContent = isNew ? "Save expense" : "Save changes"; fail(err); }
+  };
+}
+
+/* ============================================================
    WEBSITE INFO (admin)
    ============================================================ */
 async function pageSettings() {
   const { data } = await sb.from("settings").select("value").eq("key", "business").maybeSingle();
   const s = (data && data.value) || {};
   const hrs = (s.hours || []).concat([{}, {}, {}]).slice(0, 3);
+  S.expCats = null; const expCatsNow = await expenseCats();
   $("#view").innerHTML = head("Website info", "Shown on the public website and printed receipts.") +
     `<form id="setForm" class="card" style="max-width:760px">
       <div class="g2"><div class="f"><label>Business name</label><input name="name" value="${esc(s.name)}"></div>
@@ -1597,6 +1857,7 @@ async function pageSettings() {
       <label>Opening hours</label>
       ${hrs.map((h, i) => `<div class="g2"><div class="f"><input name="hd${i}" value="${esc(h.days)}" placeholder="e.g. Monday to Saturday"></div><div class="f"><input name="ht${i}" value="${esc(h.time)}" placeholder="e.g. 9:00 AM – 11:00 PM"></div></div>`).join("")}
       <div class="f"><label>About text</label><textarea name="about" rows="4">${esc(s.about)}</textarea></div>
+      <div class="f"><label>Expense categories <span class="muted">(one per line; staff choose from these)</span></label><textarea name="exp_cats" rows="7">${esc(expCatsNow.join("\n"))}</textarea></div>
       <button class="btn pri">Save website info</button>
     </form>`;
   $("#setForm").onsubmit = async e => {
@@ -1607,7 +1868,10 @@ async function pageSettings() {
       instagram: g("instagram").replace(/^@/, ""), facebook_name: g("facebook_name"), facebook_url: g("facebook_url"), message_url: g("message_url"), about: g("about"),
       hours: [0, 1, 2].map(i => ({ days: g("hd" + i), time: g("ht" + i) })).filter(h => h.days && h.time)
     });
-    const { error } = await sb.from("settings").upsert({ key: "business", value, updated_at: new Date().toISOString() });
+    const cats = [...new Set(g("exp_cats").split(/\n+/).map(x => x.trim()).filter(Boolean))];
+    const { error } = await sb.from("settings").upsert([{ key: "business", value, updated_at: new Date().toISOString() },
+      { key: "expense_categories", value: cats.length ? cats : DEFAULT_EXP_CATS, updated_at: new Date().toISOString() }]);
+    S.expCats = null;
     if (error) return fail(error);
     S.settings = value; toast("Website info saved");
   };
