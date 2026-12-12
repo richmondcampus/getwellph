@@ -1482,14 +1482,25 @@ async function pageStaff() {
   $("#view").innerHTML = head("Staff", "Everyone who handles clients. Therapists don’t need a login to be assigned to services.", `<button class="btn pri" id="addStaff">Add staff</button>`) +
     (pend.length ? `<div class="alert warn"><b>${pend.length} new login${pend.length > 1 ? "s" : ""} waiting for a role:</b> ${pend.map(p => esc(p.email)).join(", ")}. Click Edit to set their role.</div>` : "") +
     `<div class="card"><div class="tbl-wrap"><table><thead><tr><th>Name</th><th>Role</th><th>Email</th><th>Login</th><th>PRC license</th><th>Status</th><th></th></tr></thead><tbody>
-      ${data.map(s => `<tr${s.active ? "" : ` style="opacity:.55"`}><td><b>${esc(s.full_name)}</b>${s.id === S.me.id ? ` <span class="muted small">(you)</span>` : ""}</td><td>${s.role === "pending" ? `<span class="pill warn">Pending</span>` : ROLE_LABEL[s.role]}</td>
+      ${data.map(s => `<tr${s.active ? "" : ` style="opacity:.55"`}><td><b>${esc(s.full_name)}</b>${s.id === S.me.id ? ` <span class="muted small">(you)</span>` : ""}${s.protected ? ` <span class="pill gold" title="Can only be changed in the database">System support</span>` : ""}</td><td>${s.role === "pending" ? `<span class="pill warn">Pending</span>` : ROLE_LABEL[s.role]}</td>
         <td>${esc(s.email || "—")}</td>
-        <td>${s.user_id ? `<span class="pill ok">Can sign in</span>${s.username && !s.email ? `<br><span class="small muted">username: ${esc(s.username)}</span>` : ""}` : `<button class="btn sm" data-login="${s.id}">Give login</button>`}</td>
+        <td>${s.user_id ? `<span class="pill ok">Can sign in</span>${s.username && !s.email ? `<br><span class="small muted">username: ${esc(s.username)}</span>` : ""}` : (s.protected ? `<span class="muted small">—</span>` : `<button class="btn sm" data-login="${s.id}">Give login</button>`)}</td>
         <td>${esc(s.prc_license || "—")}</td>
         <td>${s.active ? "Active" : "Inactive"}</td><td class="num"><button class="btn sm" data-st="${s.id}">Edit</button></td></tr>`).join("")}
     </tbody></table></div></div>
-    <p class="small muted">Only give a login to staff who need to record visits. Set someone to Inactive to block access; their past records stay.</p>`;
+    <p class="small muted">Only give a login to staff who need to record visits. Set someone to Inactive to block access; their past records stay.</p>
+    <div class="card" id="chgLog"><h2>Recent changes <small>role, status and login changes, newest first</small></h2><p class="muted small" style="margin:0">Loading…</p></div>`;
   $("#addStaff").onclick = () => staffModal(null);
+  sb.from("staff_changes").select("*").order("changed_at", { ascending: false }).limit(40).then(({ data: log, error: lErr }) => {
+    const box = $("#chgLog"); if (!box) return;
+    if (lErr) { box.remove(); return; }
+    const FL = { added: "Added as", role: "Role", status: "Status", name: "Name", email: "Email", username: "Username", login: "Login", protected: "Protected" };
+    const val = (f, v) => v == null || v === "" ? "—" : f === "role" || f === "added" ? (ROLE_LABEL[v] || v) : v;
+    box.innerHTML = `<h2>Recent changes <small>role, status and login changes, newest first</small></h2>` + (log.length ? `<div class="tbl-wrap"><table><thead><tr><th>When</th><th>Staff</th><th>Change</th><th>By</th></tr></thead><tbody>` +
+      log.map(c => `<tr><td class="nw small">${esc(fmtStamp(c.changed_at))}</td><td>${esc(c.staff_name || "—")}</td>
+        <td>${esc(FL[c.field] || c.field)}: ${c.field === "added" ? `<b>${esc(val(c.field, c.new_value))}</b>` : `${esc(val(c.field, c.old_value))} → <b>${esc(val(c.field, c.new_value))}</b>`}</td>
+        <td class="small">${esc(c.changed_by ? staffName(c.changed_by) : "System (database)")}</td></tr>`).join("") + `</tbody></table></div>` : `<p class="muted small" style="margin:0">No changes recorded yet.</p>`);
+  });
   $$("[data-st]").forEach(b => b.onclick = () => staffModal(data.find(s => s.id === b.dataset.st)));
   $$("[data-login]").forEach(b => b.onclick = () => loginModal(data.find(s => s.id === b.dataset.login)));
 }
@@ -1568,15 +1579,17 @@ function loginModal(st) {
 function staffModal(s) {
   const isNew = !s; s = s || { role: "therapist", active: true };
   const self = s.id === S.me.id;
+  const locked = self || !!s.protected;
   const m = openModal(`<h3>${isNew ? "Add staff" : "Edit staff"}</h3><form id="stForm">
+    ${s.protected && !self ? `<div class="alert info">This is the <b>system support</b> account. Its role, status and login can’t be changed here.</div>` : ""}
     <div class="f"><label>Full name *</label><input name="full_name" required value="${esc(s.full_name)}"></div>
-    <div class="g2"><div class="f"><label>Role</label><select name="role"${self ? " disabled" : ""}>${["therapist", "doctor", "frontdesk", "admin", "pending"].map(r => `<option value="${r}"${s.role === r ? " selected" : ""}>${ROLE_LABEL[r]}</option>`).join("")}</select>${self ? `<p class="small muted" style="margin:4px 0 0">You can’t change your own role.</p>` : ""}</div>
-    <div class="f"><label>Email ${s.user_id && s.email ? "(login)" : s.user_id ? "(add to allow password reset)" : "(optional)"}</label><input name="email" type="email" value="${esc(s.email)}"${s.user_id && s.email ? " readonly" : ""}>${s.username ? `<p class="small muted" style="margin:4px 0 0">Username: ${esc(s.username)}</p>` : ""}</div></div>
+    <div class="g2"><div class="f"><label>Role</label><select name="role"${locked ? " disabled" : ""}>${["therapist", "doctor", "frontdesk", "admin", "pending"].map(r => `<option value="${r}"${s.role === r ? " selected" : ""}>${ROLE_LABEL[r]}</option>`).join("")}</select>${self ? `<p class="small muted" style="margin:4px 0 0">You can’t change your own role.</p>` : ""}</div>
+    <div class="f"><label>Email ${s.user_id && s.email ? "(login)" : s.user_id ? "(add to allow password reset)" : "(optional)"}</label><input name="email" type="email" value="${esc(s.email)}"${(s.user_id && s.email) || (s.protected && !self) ? " readonly" : ""}>${s.username ? `<p class="small muted" style="margin:4px 0 0">Username: ${esc(s.username)}</p>` : ""}</div></div>
     <div class="g2"><div class="f"><label>Mobile</label><input name="phone" value="${esc(s.phone)}"></div>
     <div class="f"><label>PRC license no. <span class="muted">(doctors / nurses)</span></label><input name="prc_license" value="${esc(s.prc_license)}"></div></div>
-    <label class="chk"><input type="checkbox" name="active"${s.active ? " checked" : ""}${self ? " disabled" : ""}>Active</label>
+    <label class="chk"><input type="checkbox" name="active"${s.active ? " checked" : ""}${locked ? " disabled" : ""}>Active</label>
     <p class="small muted">Front desk: records visits, sees sales and bookings. Therapist / doctor: records visits and client notes. Admin: everything, including prices and staff.</p>
-    ${!isNew && s.user_id && !self ? `<fieldset><legend>Login</legend>
+    ${!isNew && s.user_id && !locked ? `<fieldset><legend>Login</legend>
       <div style="display:flex;flex-wrap:wrap;gap:8px">${s.email ? `<button type="button" class="btn sm" id="sendReset">Email a password reset link</button>` : ""}
       <button type="button" class="btn sm" id="setTemp">Set a temporary password</button>
       <button type="button" class="btn sm danger" id="rmLogin">Remove login</button></div></fieldset>` : ""}
@@ -1605,8 +1618,8 @@ function staffModal(s) {
     const fd = new FormData(e.target); const g = n => (fd.get(n) || "").toString().trim() || null;
     const row = { full_name: g("full_name"), phone: g("phone"), prc_license: g("prc_license") };
     if (!s.user_id) row.email = g("email") ? g("email").toLowerCase() : null;
-    if (!self) { row.role = g("role"); row.active = !!fd.get("active"); }
-    if (s.user_id && !s.email && g("email")) {
+    if (!locked) { row.role = g("role"); row.active = !!fd.get("active"); }
+    if (s.user_id && !s.email && g("email") && !(s.protected && !self)) {
       try { await staffAdmin({ action: "set_email", staff_id: s.id, email: g("email").toLowerCase() }); }
       catch (err) { return toast(err.message, true); }
     }
